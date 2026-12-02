@@ -93,6 +93,9 @@ nanoagent:
       maxSurge: 0
       maxUnavailable: 1
 
+# Run the cluster monitor in ORAN mode (sets ORANMONITOR instead of K8SMONITOR)
+oranmode: false
+
 # Whether or not the clusterMonitor deployment should be created.
 # If set to false the deployment will not be created, this is useful for
 # multiple deployments of the chart on the same cluster, the clusterMonitor
