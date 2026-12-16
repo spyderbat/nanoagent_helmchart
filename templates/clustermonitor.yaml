@@ -86,6 +86,9 @@ spec:
 {{- with .Values.extraEnv }}
 {{- toYaml . | nindent 12 }}
 {{- end }}
+{{- with .Values.clusterMonitor.extraEnv }}
+{{- toYaml . | nindent 12 }}
+{{- end }}
           resources:
             requests:
               cpu: {{ .Values.resources.requests.cpu }}
