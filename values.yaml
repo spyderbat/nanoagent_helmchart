@@ -102,10 +102,6 @@ oranmode: false
 # deployment must be one per cluster.
 clusterMonitor:
   create: true 
-  ## Arguments for the cluster monitor only; when set, used instead of agent.extra_args
-  extra_args: ""
-  ## Environment variables for the cluster monitor only, appended after extraEnv
-  extraEnv: []
   ## Affinity selection for cluster monitor
   affinity: {}
   
