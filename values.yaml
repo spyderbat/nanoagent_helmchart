@@ -121,3 +121,34 @@ clusterMonitor:
 # of the chart on the same cluster. The role is needed only once per cluster
 writeRole:
   create: true
+
+
+# Records who runs kubectl exec, attach and port-forward, and who reaches a kubelet
+# through nodes/proxy, with a validating admission webhook (the snoot bat). Off by
+# default. See the README for the CA it needs.
+k8sAudit:
+  enabled: false
+  # Ignore: if the webhook cannot be reached, the call runs without a record.
+  # Fail: the call is refused. Deleting the ValidatingWebhookConfiguration
+  # spyderbat-snoot turns the webhook off in an emergency.
+  failurePolicy: Ignore
+  replicas: 2
+  timeoutSeconds: 3
+  ca:
+    # PEM CA certificate and key. Keys must be ECDSA P-384 or P-521, or RSA 3072+.
+    cert: ""
+    key: ""
+    # Or a Secret in the release namespace with ca.crt and ca.key.
+    existingSecret: ""
+    # The previous CA certificate, kept trusted while rolling over to a new CA.
+    previousCert: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  # Defaults to spreading replicas over nodes.
+  affinity: {}
+  tolerations: []
