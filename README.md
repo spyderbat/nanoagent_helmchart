@@ -38,6 +38,41 @@ A readonly service account can be used instead of the read/write one.   This can
 
 
 
+# Recording kubectl exec, attach and port-forward
+
+With `k8sAudit.enabled`, the chart runs a validating admission webhook that records who runs `kubectl exec`,
+`attach` and `port-forward`, and who reaches a kubelet through `nodes/proxy`. It never blocks a request
+itself. It runs as a StatefulSet, `spyderbat-snoot`, whose only API permission is `get` on the `default`
+namespace.
+
+The webhook needs a CA of its own, used for nothing else. Create one with ECDSA P-384:
+
+```
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-384 -sha384 -nodes -days 3650 \
+  -subj "/CN=spyderbat-snoot CA" -addext basicConstraints=critical,CA:TRUE \
+  -addext keyUsage=critical,keyCertSign -keyout ca.key -out ca.crt
+
+--set k8sAudit.enabled=true --set-file k8sAudit.ca.cert=ca.crt --set-file k8sAudit.ca.key=ca.key
+```
+
+Or put `ca.crt` and `ca.key` in a Secret in the release namespace and set `k8sAudit.ca.existingSecret`.
+Keys must be ECDSA P-384 or P-521, or RSA of 3072 bits or more.
+
+|Parameter|Default|Details|
+|---|---|---|
+|k8sAudit.failurePolicy|Ignore|What the API server does when it cannot reach the webhook. `Ignore` runs the request without a record. `Fail` refuses it.|
+|k8sAudit.replicas|2|Replicas are spread over nodes and updated one at a time.|
+|k8sAudit.timeoutSeconds|3|How long the API server waits for the webhook.|
+|k8sAudit.ca.previousCert|""|A CA certificate that is still trusted, for rolling over to a new CA.|
+
+To roll over to a new CA, upgrade with the new `cert` and `key` and the old certificate in `previousCert`.
+When the pods have restarted, upgrade again without `previousCert`.
+
+To turn the webhook off at once, for example if `Fail` is blocking requests, delete the
+ValidatingWebhookConfiguration: `kubectl delete validatingwebhookconfiguration spyderbat-snoot`. The
+next `helm upgrade` puts it back.
+
+`k8sAudit` does not support `aws.secretsmanager`.
 
 # To update this and get it hosted live.
 
