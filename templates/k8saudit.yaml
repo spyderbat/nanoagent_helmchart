@@ -1,0 +1,240 @@
+{{- if .Values.k8sAudit.enabled -}}
+{{- $a := .Values.k8sAudit -}}
+{{- $name := "spyderbat-snoot" -}}
+{{- $caBundle := $a.ca.cert -}}
+{{- if and (not $caBundle) $a.ca.existingSecret -}}
+{{- with lookup "v1" "Secret" .Release.Namespace $a.ca.existingSecret -}}
+{{- $caBundle = index .data "ca.crt" | b64dec -}}
+{{- end -}}
+{{- end -}}
+{{- if not $caBundle -}}
+{{- fail "k8sAudit needs a CA: set k8sAudit.ca.cert and k8sAudit.ca.key, or k8sAudit.ca.existingSecret (see README)" -}}
+{{- end -}}
+{{- if and (not $a.ca.existingSecret) (not $a.ca.key) -}}
+{{- fail "k8sAudit.ca.key is required with k8sAudit.ca.cert" -}}
+{{- end -}}
+{{- if .Values.aws.secretsmanager.enabled -}}
+{{- fail "k8sAudit does not support aws.secretsmanager: give the registration code in nanoagent.agentRegistrationCode" -}}
+{{- end -}}
+{{- if not (has $a.failurePolicy (list "Fail" "Ignore")) -}}
+{{- fail "k8sAudit.failurePolicy must be Fail or Ignore" -}}
+{{- end -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "spyderbat.version" . | nindent 4 }}
+---
+# The cluster ID and each replica's MUID come from the default namespace's UID.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}-cluster-id
+rules:
+- apiGroups: [""]
+  resources: ["namespaces"]
+  resourceNames: ["default"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}-cluster-id
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}-cluster-id
+subjects:
+- kind: ServiceAccount
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+{{- if not $a.ca.existingSecret }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}-ca
+  namespace: {{ .Release.Namespace }}
+type: Opaque
+data:
+  ca.crt: {{ $a.ca.cert | b64enc }}
+  ca.key: {{ $a.ca.key | b64enc }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  selector:
+    app: {{ $name }}
+  ports:
+  - port: 443
+    targetPort: webhook
+{{- if gt (int $a.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: {{ $name }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: {{ $name }}
+    {{- include "spyderbat.version" . | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: {{ $a.replicas }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app: {{ $name }}
+      annotations:
+        checksum/ca: {{ $caBundle | sha256sum }}
+    spec:
+      serviceAccountName: {{ $name }}
+{{- if .Values.priorityClassDefault.enabled }}
+      priorityClassName: spyderbat-high-priority
+{{- end }}
+      containers:
+      - name: snoot
+        image: {{ .Values.image.registry }}/{{ .Values.image.repository }}:{{ .Values.image.tag }}
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        env:
+        - name: AGENT_REGISTRATION_CODE
+          value: {{ .Values.nanoagent.agentRegistrationCode | quote }}
+        - name: ORC_URL
+          value: {{ .Values.nanoagent.orcurl | quote }}
+        - name: http_proxy
+          value: {{ .Values.nanoagent.httpproxy | quote }}
+        - name: https_proxy
+          value: {{ .Values.nanoagent.httpsproxy | quote }}
+        - name: HTTP_PROXY
+          value: {{ .Values.nanoagent.httpproxy | quote }}
+        - name: HTTPS_PROXY
+          value: {{ .Values.nanoagent.httpsproxy | quote }}
+        - name: SPYDERBAT_TAGS
+          value: {{ .Values.spyderbat_tags | quote }}
+        - name: K8SAUDIT
+          value: "yes"
+        - name: SPYDERBAT_K8S_DEPLOYMENT
+          value: "yes"
+        - name: CLUSTER_NAME
+          value: {{ .Values.CLUSTER_NAME | quote }}
+        - name: EXTRA_ARGS
+          value: {{ .Values.agent.extra_args | quote }}
+        - name: CURL_ARGS
+          value: {{ .Values.agent.curl_args | quote }}
+        - name: SPYDERBAT_INSTALL_ID
+          valueFrom:
+            configMapKeyRef:
+              name: spyderbat-install-config
+              key: installdetails
+        - name: SNOOT_CA_CERT
+          value: /etc/snoot/ca.crt
+        - name: SNOOT_CA_KEY
+          value: /etc/snoot/ca.key
+        - name: SNOOT_SANS
+          value: {{ printf "%s.%s.svc" $name .Release.Namespace }}
+{{- include "spyderbatenv.version" . | nindent 8 }}
+{{- with .Values.extraEnv }}
+{{- toYaml . | nindent 8 }}
+{{- end }}
+        ports:
+        - name: webhook
+          containerPort: 8443
+        # The agent downloads itself at boot, so allow minutes before the first probe counts.
+        startupProbe:
+          httpGet: {scheme: HTTPS, path: /healthz, port: webhook}
+          periodSeconds: 5
+          failureThreshold: 60
+        # Fail fast so new connections go to another replica.
+        readinessProbe:
+          httpGet: {scheme: HTTPS, path: /healthz, port: webhook}
+          periodSeconds: 2
+          failureThreshold: 1
+        livenessProbe:
+          httpGet: {scheme: HTTPS, path: /healthz, port: webhook}
+          periodSeconds: 10
+          failureThreshold: 6
+        resources:
+          {{- toYaml $a.resources | nindent 10 }}
+        volumeMounts:
+        - name: ca
+          mountPath: /etc/snoot
+          readOnly: true
+{{- if $a.affinity }}
+      affinity:
+        {{- toYaml $a.affinity | nindent 8 }}
+{{- else }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app: {{ $name }}
+{{- end }}
+{{- with $a.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+{{- end }}
+      volumes:
+      - name: ca
+        secret:
+          secretName: {{ $a.ca.existingSecret | default (printf "%s-ca" $name) }}
+          items:
+          - {key: ca.crt, path: ca.crt}
+          - {key: ca.key, path: ca.key}
+---
+# One per cluster. Deleting it turns the audit off at once; OCI Audit and
+# other API audit logs record who deleted it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: {{ $name }}
+webhooks:
+- name: snoot.spyderbat.com
+  admissionReviewVersions: ["v1"]
+  sideEffects: None
+  failurePolicy: {{ $a.failurePolicy }}
+  timeoutSeconds: {{ $a.timeoutSeconds }}
+  clientConfig:
+    service:
+      name: {{ $name }}
+      namespace: {{ .Release.Namespace }}
+      path: /validate
+      port: 443
+    caBundle: {{ printf "%s\n%s" $caBundle ($a.ca.previousCert | default "") | trim | b64enc }}
+  rules:
+  - apiGroups: [""]
+    apiVersions: ["v1"]
+    operations: ["CONNECT"]
+    resources: ["pods/exec", "pods/attach", "pods/portforward"]
+    scope: Namespaced
+  - apiGroups: [""]
+    apiVersions: ["v1"]
+    operations: ["CONNECT"]
+    resources: ["nodes/proxy"]
+    scope: Cluster
+{{- end }}
