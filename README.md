@@ -63,7 +63,19 @@ Keys must be ECDSA P-384 or P-521, or RSA of 3072 bits or more.
 |k8sAudit.failurePolicy|Ignore|What the API server does when it cannot reach the webhook. `Ignore` runs the request without a record. `Fail` refuses it.|
 |k8sAudit.replicas|2|Replicas are spread over nodes and updated one at a time.|
 |k8sAudit.timeoutSeconds|3|How long the API server waits for the webhook.|
+|k8sAudit.identity.provider|""|Look up the cloud user behind a record: `oci`, `aws`, or empty for none. This sends names and email addresses to Spyderbat.|
+|k8sAudit.identity.regions|[]|Required with a provider. One region for `oci`. For `aws`, every region where people call STS.|
 |k8sAudit.ca.previousCert|""|A CA certificate that is still trusted, for rolling over to a new CA.|
+
+`identity` needs access for the `spyderbat-snoot` service account:
+
+- `oci`: an OKE enhanced cluster, and this policy in the root compartment:
+
+  ```
+  Allow any-user to inspect users in tenancy where all {request.principal.type = 'workload', request.principal.cluster_id = '<cluster OCID>', request.principal.namespace = '<release namespace>', request.principal.service_account = 'spyderbat-snoot'}
+  ```
+- `aws`: an EKS Pod Identity association with `cloudtrail:LookupEvents`, `iam:GetUser` and `iam:ListUserTags` in the
+  account your users belong to.
 
 To roll over to a new CA, upgrade with the new `cert` and `key` and the old certificate in `previousCert`.
 When the pods have restarted, upgrade again without `previousCert`.
