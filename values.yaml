@@ -134,6 +134,13 @@ k8sAudit:
   failurePolicy: Ignore
   replicas: 2
   timeoutSeconds: 3
+  # Look up the cloud user behind a record, with snoot's workload identity. This
+  # sends names and email addresses to Spyderbat.
+  identity:
+    # oci, aws, or empty for none.
+    provider: ""
+    # oci takes one. aws takes every region where people call STS.
+    regions: []
   ca:
     # PEM CA certificate and key. Keys must be ECDSA P-384 or P-521, or RSA 3072+.
     cert: ""
