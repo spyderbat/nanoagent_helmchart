@@ -38,12 +38,17 @@ A readonly service account can be used instead of the read/write one.   This can
 
 
 
-# Recording kubectl exec, attach and port-forward
+# Recording kubectl exec and workload changes
 
 With `k8sAudit.enabled`, the chart runs a validating admission webhook that records who runs `kubectl exec`,
 `attach` and `port-forward`, and who reaches a kubelet through `nodes/proxy`. It never blocks a request
 itself. It runs as a StatefulSet, `spyderbat-snoot`, whose only API permission is `get` on the `default`
 namespace.
+
+It also records who creates Deployments, StatefulSets, DaemonSets, ReplicaSets, ReplicationControllers, Jobs,
+CronJobs and Pods, or changes their pod template, with the images. This has a webhook and a StatefulSet of its own,
+both called `spyderbat-snoot-workloads`, so that it cannot affect the exec webhook. It is always `Ignore`, with a
+timeout of 1 second. The settings below apply to both, except `failurePolicy` and `timeoutSeconds`.
 
 The webhook needs a CA of its own, used for nothing else. Create one with ECDSA P-384:
 
@@ -60,9 +65,9 @@ Keys must be ECDSA P-384 or P-521, or RSA of 3072 bits or more.
 
 |Parameter|Default|Details|
 |---|---|---|
-|k8sAudit.failurePolicy|Ignore|What the API server does when it cannot reach the webhook. `Ignore` runs the request without a record. `Fail` refuses it.|
-|k8sAudit.replicas|2|Replicas are spread over nodes and updated one at a time.|
-|k8sAudit.timeoutSeconds|3|How long the API server waits for the webhook.|
+|k8sAudit.failurePolicy|Ignore|What the API server does when it cannot reach the exec webhook. `Ignore` runs the request without a record. `Fail` refuses it.|
+|k8sAudit.replicas|2|For each of the two StatefulSets. Replicas are spread over nodes and updated one at a time.|
+|k8sAudit.timeoutSeconds|3|How long the API server waits for the exec webhook.|
 |k8sAudit.identity.provider|""|Look up the cloud user behind a record: `oci`, `aws`, or empty for none. This sends names and email addresses to Spyderbat.|
 |k8sAudit.identity.regions|[]|Required with a provider. One region for `oci`. For `aws`, every region where people call STS.|
 |k8sAudit.ca.previousCert|""|A CA certificate that is still trusted, for rolling over to a new CA.|
@@ -82,7 +87,7 @@ When the pods have restarted, upgrade again without `previousCert`.
 
 To turn the webhook off at once, for example if `Fail` is blocking requests, delete the
 ValidatingWebhookConfiguration: `kubectl delete validatingwebhookconfiguration spyderbat-snoot`. The
-next `helm upgrade` puts it back.
+next `helm upgrade` puts it back. To turn off only the workload records, delete `spyderbat-snoot-workloads` instead.
 
 `k8sAudit` does not support `aws.secretsmanager`.
 
