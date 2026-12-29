@@ -19,6 +19,15 @@
 {{- if not (has $a.failurePolicy (list "Fail" "Ignore")) -}}
 {{- fail "k8sAudit.failurePolicy must be Fail or Ignore" -}}
 {{- end -}}
+{{- if not (has $a.identity.provider (list "" "oci" "aws")) -}}
+{{- fail "k8sAudit.identity.provider must be oci, aws or empty" -}}
+{{- end -}}
+{{- if and $a.identity.provider (not $a.identity.regions) -}}
+{{- fail "k8sAudit.identity.regions is required with k8sAudit.identity.provider" -}}
+{{- end -}}
+{{- if and (eq $a.identity.provider "oci") (gt (len $a.identity.regions) 1) -}}
+{{- fail "k8sAudit.identity.regions takes one region for oci" -}}
+{{- end -}}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -154,6 +163,12 @@ spec:
           value: /etc/snoot/ca.key
         - name: SNOOT_SANS
           value: {{ printf "%s.%s.svc" $name .Release.Namespace }}
+{{- if $a.identity.provider }}
+        - name: SNOOT_IDENTITY_PROVIDER
+          value: {{ $a.identity.provider }}
+        - name: SNOOT_IDENTITY_REGIONS
+          value: {{ join "," $a.identity.regions | quote }}
+{{- end }}
 {{- include "spyderbatenv.version" . | nindent 8 }}
 {{- with .Values.extraEnv }}
 {{- toYaml . | nindent 8 }}
