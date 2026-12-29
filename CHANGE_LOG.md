@@ -1,5 +1,10 @@
 # Change Log
 
+## 2026-12-29 - Record who creates or changes a workload (spyderbat/bats#1887)
+
+- `k8sAudit` also installs a webhook for workload writes, with its own StatefulSet, `spyderbat-snoot-workloads`.
+  The exec webhook does not change.
+
 ## 2026-12-22 - Name the cloud user behind a k8sAudit record (spyderbat/bats#1889)
 
 - Add `k8sAudit.identity.provider` and `k8sAudit.identity.regions`. Off by default.

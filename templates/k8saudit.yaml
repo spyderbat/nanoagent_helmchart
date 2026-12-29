@@ -1,6 +1,7 @@
 {{- if .Values.k8sAudit.enabled -}}
 {{- $a := .Values.k8sAudit -}}
 {{- $name := "spyderbat-snoot" -}}
+{{- $workloads := "spyderbat-snoot-workloads" -}}
 {{- $caBundle := $a.ca.cert -}}
 {{- if and (not $caBundle) $a.ca.existingSecret -}}
 {{- with lookup "v1" "Secret" .Release.Namespace $a.ca.existingSecret -}}
@@ -71,15 +72,18 @@ data:
   ca.crt: {{ $a.ca.cert | b64enc }}
   ca.key: {{ $a.ca.key | b64enc }}
 {{- end }}
+{{- /* Workload writes get pods of their own, so that they cannot slow or stop the exec audit. */}}
+{{- range $app := list $name $workloads }}
+{{- with $ }}
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ $name }}
+  name: {{ $app }}
   namespace: {{ .Release.Namespace }}
 spec:
   selector:
-    app: {{ $name }}
+    app: {{ $app }}
   ports:
   - port: 443
     targetPort: webhook
@@ -88,34 +92,34 @@ spec:
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ $name }}
+  name: {{ $app }}
   namespace: {{ .Release.Namespace }}
 spec:
   maxUnavailable: 1
   selector:
     matchLabels:
-      app: {{ $name }}
+      app: {{ $app }}
 {{- end }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: {{ $name }}
+  name: {{ $app }}
   namespace: {{ .Release.Namespace }}
   labels:
-    app: {{ $name }}
+    app: {{ $app }}
     {{- include "spyderbat.version" . | nindent 4 }}
 spec:
-  serviceName: {{ $name }}
+  serviceName: {{ $app }}
   replicas: {{ $a.replicas }}
   podManagementPolicy: Parallel
   selector:
     matchLabels:
-      app: {{ $name }}
+      app: {{ $app }}
   template:
     metadata:
       labels:
-        app: {{ $name }}
+        app: {{ $app }}
       annotations:
         checksum/ca: {{ $caBundle | sha256sum }}
     spec:
@@ -162,7 +166,7 @@ spec:
         - name: SNOOT_CA_KEY
           value: /etc/snoot/ca.key
         - name: SNOOT_SANS
-          value: {{ printf "%s.%s.svc" $name .Release.Namespace }}
+          value: {{ printf "%s.%s.svc" $app .Release.Namespace }}
 {{- if $a.identity.provider }}
         - name: SNOOT_IDENTITY_PROVIDER
           value: {{ $a.identity.provider }}
@@ -208,7 +212,7 @@ spec:
               topologyKey: kubernetes.io/hostname
               labelSelector:
                 matchLabels:
-                  app: {{ $name }}
+                  app: {{ $app }}
 {{- end }}
 {{- with $a.tolerations }}
       tolerations:
@@ -221,6 +225,8 @@ spec:
           items:
           - {key: ca.crt, path: ca.crt}
           - {key: ca.key, path: ca.key}
+{{- end }}
+{{- end }}
 ---
 # One per cluster. Deleting it turns the audit off at once; OCI Audit and
 # other API audit logs record who deleted it.
@@ -252,4 +258,60 @@ webhooks:
     operations: ["CONNECT"]
     resources: ["nodes/proxy"]
     scope: Cluster
+---
+# Always Ignore: a missed record is acceptable, and a blocked deploy is not.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: {{ $workloads }}
+webhooks:
+- name: workloads.snoot.spyderbat.com
+  admissionReviewVersions: ["v1"]
+  sideEffects: None
+  failurePolicy: Ignore
+  timeoutSeconds: 1
+  clientConfig:
+    service:
+      name: {{ $workloads }}
+      namespace: {{ .Release.Namespace }}
+      path: /workloads
+      port: 443
+    caBundle: {{ printf "%s\n%s" $caBundle ($a.ca.previousCert | default "") | trim | b64enc }}
+  rules:
+  - apiGroups: [""]
+    apiVersions: ["v1"]
+    operations: ["CREATE", "UPDATE"]
+    resources: ["pods", "replicationcontrollers"]
+    scope: Namespaced
+  - apiGroups: ["apps"]
+    apiVersions: ["v1"]
+    operations: ["CREATE", "UPDATE"]
+    resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+    scope: Namespaced
+  - apiGroups: ["batch"]
+    apiVersions: ["v1"]
+    operations: ["CREATE", "UPDATE"]
+    resources: ["jobs", "cronjobs"]
+    scope: Namespaced
+{{- if semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version }}
+  # Snoot applies the same conditions itself. These only save calls to it.
+  matchConditions:
+  - name: not-a-workload-controller
+    expression: >-
+      !(request.userInfo.username in [
+      'system:kube-controller-manager',
+      'system:serviceaccount:kube-system:cronjob-controller',
+      'system:serviceaccount:kube-system:daemon-set-controller',
+      'system:serviceaccount:kube-system:deployment-controller',
+      'system:serviceaccount:kube-system:job-controller',
+      'system:serviceaccount:kube-system:replicaset-controller',
+      'system:serviceaccount:kube-system:replication-controller',
+      'system:serviceaccount:kube-system:statefulset-controller'])
+  - name: create-or-new-pod-template
+    expression: >-
+      request.operation == 'CREATE' ||
+      (request.resource.resource == 'pods' ? object.spec != oldObject.spec :
+      request.resource.resource == 'cronjobs' ? object.spec.jobTemplate.spec.template != oldObject.spec.jobTemplate.spec.template :
+      object.spec.template != oldObject.spec.template)
+{{- end }}
 {{- end }}

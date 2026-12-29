@@ -128,6 +128,7 @@ writeRole:
 # default. See the README for the CA it needs.
 k8sAudit:
   enabled: false
+  # For the exec webhook. The workload webhook is always Ignore.
   # Ignore: if the webhook cannot be reached, the call runs without a record.
   # Fail: the call is refused. Deleting the ValidatingWebhookConfiguration
   # spyderbat-snoot turns the webhook off in an emergency.
